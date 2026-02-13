@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-
+# --- make project root importable so "src/..." works ---
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -18,7 +18,12 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.impute import SimpleImputer
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    roc_auc_score,
+)
 
 from src.genreclf.data_cleaning import load_and_clean
 
@@ -29,13 +34,11 @@ def main(args):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
- 
     X, y = load_and_clean(args.data_path, target_col=args.target_col)
 
-    cat_cols = X.select_dtypes(include="object").columns.tolist()
-    num_cols = X.select_dtypes(exclude="object").columns.tolist()
+    cat_cols = X.select_dtypes(include=["object", "string"]).columns.tolist()
+    num_cols = X.select_dtypes(exclude=["object", "string"]).columns.tolist()
 
-    # preprocessing
     preprocess = ColumnTransformer(
         transformers=[
             ("num", SimpleImputer(strategy="median"), num_cols),
@@ -46,7 +49,7 @@ def main(args):
         ]
     )
 
-    # 4) model
+
     model = RandomForestClassifier(
         n_estimators=args.n_estimators,
         random_state=SEED,
@@ -58,29 +61,48 @@ def main(args):
         ("model", model),
     ])
 
-    #train/test split
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
+    X_train, X_test, y_train, y_test = train_test_split(X,y,
         test_size=args.test_size,
         random_state=SEED,
         stratify=y,
     )
 
-  
+    # 6) train
     clf.fit(X_train, y_train)
-
 
     y_pred = clf.predict(X_test)
 
     acc = accuracy_score(y_test, y_pred)
     report_dict = classification_report(y_test, y_pred, output_dict=True)
-    cm = confusion_matrix(y_test, y_pred)
 
-    # save outputs
+    #fix label order using clf.classes_
+    classes = clf.classes_.tolist()
+    cm = confusion_matrix(y_test, y_pred, labels=clf.classes_)
+
+    auc_ovr_macro = None
+    auc_ovr_weighted = None
+
+    y_proba = clf.predict_proba(X_test)
+    auc_ovr_macro = roc_auc_score(
+        y_test,
+        y_proba,
+        labels=clf.classes_,
+        multi_class="ovr",
+        average="macro",
+    )
+    auc_ovr_weighted = roc_auc_score(
+        y_test,
+        y_proba,
+        labels=clf.classes_,
+        multi_class="ovr",
+        average="weighted",
+    )
+
     metrics = {
         "model": "RandomForestClassifier",
         "accuracy": float(acc),
+        "roc_auc_ovr_macro": float(auc_ovr_macro),
+        "roc_auc_ovr_weighted": float(auc_ovr_weighted),
         "n_train": int(len(y_train)),
         "n_test": int(len(y_test)),
         "random_seed": SEED,
@@ -91,15 +113,12 @@ def main(args):
         "numeric_cols_detected": num_cols,
     }
 
- 
-    classes = clf.classes_.tolist()
-
     (out_dir / "metrics.json").write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
     (out_dir / "classes.json").write_text(json.dumps(classes, indent=2, ensure_ascii=False))
     (out_dir / "classification_report.json").write_text(json.dumps(report_dict, indent=2, ensure_ascii=False))
     np.savetxt(out_dir / "confusion_matrix.csv", cm, delimiter=",", fmt="%d")
 
-
+    #Save feature importance with real feature names
     pre = clf.named_steps["preprocess"]
     rf = clf.named_steps["model"]
 
@@ -127,8 +146,10 @@ def main(args):
 
     print("[OK] Random Forest trained")
     print(f"Accuracy: {acc:.4f}")
+    print(f"ROC-AUC OvR macro: {auc_ovr_macro:.4f}")
+    print(f"ROC-AUC OvR weighted: {auc_ovr_weighted:.4f}")
     print(f"Outputs saved to: {out_dir}")
-    print(f"Saved: metrics.json, classes.json, classification_report.json, confusion_matrix.csv, feature_importance.csv")
+    print("Saved: metrics.json, classes.json, classification_report.json, confusion_matrix.csv, feature_importance.csv")
 
 
 if __name__ == "__main__":
